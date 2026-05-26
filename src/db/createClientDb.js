@@ -1,77 +1,67 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import pg from 'pg';
-import 'dotenv/config';
-import { masterPool } from '../config/database.js';
+// =============================================================================
+// relayz — provisioning d'un tenant
+// =============================================================================
+// Plus de CREATE DATABASE par client (modèle mai 2026 : mono-DB + RLS).
+// Ce script se contente d'insérer une ligne dans la table `tenants`. Le
+// session_id est dérivé de l'UUID pour rester unique et opaque.
+// =============================================================================
 
-const { Client } = pg;
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import { adminPool } from '../config/database.js';
+import { logger } from '../utils/logger.js';
 
 /**
- * Provisionne un nouveau client :
- *  1. Insère la ligne dans master.clients
- *  2. Crée la base PostgreSQL dédiée warelay_client_<id>
- *  3. Applique client_schema.sql dans cette base
+ * Provisionne un nouveau tenant.
  *
- * @returns {Promise<{id:number, db_name:string, session_id:string}>}
+ * @param {{nom:string, email:string, forfait:1|2, proxyUrl?:string|null}} args
+ * @returns {Promise<{
+ *   id:string, nom:string, email:string, forfait:number,
+ *   session_id:string, proxy_url:string|null, actif:boolean,
+ * }>}
  */
-export async function provisionClient({ nom, email, forfait, proxyUrl = null }) {
-  if (![1, 2].includes(forfait)) throw new Error('forfait doit être 1 ou 2');
+export async function provisionTenant({ nom, email, forfait, proxyUrl = null }) {
+  if (![1, 2].includes(forfait)) {
+    throw new Error('forfait doit être 1 ou 2');
+  }
 
-  // 1. Insertion provisoire avec valeurs temporaires pour récupérer un id auto-incrémenté.
-  const { rows } = await masterPool.query(
-    `INSERT INTO clients (nom, email, forfait, db_name, session_id, proxy_url)
-       VALUES ($1, $2, $3, 'pending', 'pending', $4)
-       RETURNING id`,
+  // Génération atomique : Postgres assigne l'UUID via gen_random_uuid(),
+  // et on dérive session_id directement de cet UUID (8 premiers caractères
+  // hex suffisent pour l'unicité — collision = unique violation côté DB).
+  const { rows } = await adminPool.query(
+    `INSERT INTO tenants (nom, email, forfait, session_id, proxy_url)
+       VALUES (
+         $1, $2, $3,
+         'session_' || REPLACE(gen_random_uuid()::text, '-', ''),
+         $4
+       )
+     RETURNING id, nom, email, forfait, session_id, proxy_url, actif`,
     [nom, email, forfait, proxyUrl]
   );
-  const id = rows[0].id;
-  const dbName = `warelay_client_${id}`;
-  const sessionId = `session_${id}`;
 
-  await masterPool.query(
-    `UPDATE clients SET db_name=$1, session_id=$2 WHERE id=$3`,
-    [dbName, sessionId, id]
-  );
-
-  // 2. Créer la DB physique.
-  const admin = new Client({
-    host: process.env.PG_HOST || '127.0.0.1',
-    port: Number(process.env.PG_PORT) || 5432,
-    user: process.env.PG_USER,
-    password: process.env.PG_PASSWORD,
-    database: 'postgres',
-  });
-  await admin.connect();
-  await admin.query(`CREATE DATABASE "${dbName}"`);
-  await admin.end();
-
-  // 3. Appliquer le schéma.
-  const schemaSql = await fs.readFile(path.join(__dirname, 'client_schema.sql'), 'utf8');
-  const clientDb = new Client({
-    host: process.env.PG_HOST || '127.0.0.1',
-    port: Number(process.env.PG_PORT) || 5432,
-    user: process.env.PG_USER,
-    password: process.env.PG_PASSWORD,
-    database: dbName,
-  });
-  await clientDb.connect();
-  await clientDb.query(schemaSql);
-  await clientDb.end();
-
-  console.log(`[provision] Client ${id} (${nom}) → DB ${dbName}, session ${sessionId}`);
-  return { id, db_name: dbName, session_id: sessionId };
+  const tenant = rows[0];
+  logger.info({ tenantId: tenant.id }, 'tenant provisionné');
+  return tenant;
 }
 
+// -----------------------------------------------------------------------------
 // CLI : node src/db/createClientDb.js "Nom" email@x.fr 1
+// -----------------------------------------------------------------------------
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const [, , nom, email, forfaitRaw] = process.argv;
+  const [, , nom, email, forfaitRaw, proxyUrl = null] = process.argv;
   if (!nom || !email || !forfaitRaw) {
-    console.error('Usage: node src/db/createClientDb.js "Nom" email forfait(1|2)');
+    console.error('Usage: node src/db/createClientDb.js "Nom" email forfait(1|2) [proxy_url]');
     process.exit(1);
   }
-  const out = await provisionClient({ nom, email, forfait: Number(forfaitRaw) });
-  console.log(JSON.stringify(out, null, 2));
-  process.exit(0);
+  try {
+    const out = await provisionTenant({
+      nom,
+      email,
+      forfait: Number(forfaitRaw),
+      proxyUrl: proxyUrl || null,
+    });
+    console.log(JSON.stringify(out, null, 2));
+    process.exit(0);
+  } catch (err) {
+    console.error('[provision] erreur:', err.message);
+    process.exit(1);
+  }
 }

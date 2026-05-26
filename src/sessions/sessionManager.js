@@ -1,3 +1,12 @@
+// =============================================================================
+// relayz — gestionnaire de sessions Baileys (mai 2026)
+// =============================================================================
+// Une instance par tenant. Logger Baileys en mode `silent` : aucun contenu
+// WhatsApp ne quitte la mémoire vers un fichier. Le QR n'est jamais imprimé
+// au terminal — il transite uniquement en data URL vers le navigateur du
+// client final via HTTPS+Tailscale.
+// =============================================================================
+
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import {
@@ -7,31 +16,33 @@ import {
   fetchLatestBaileysVersion,
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
-import qrcodeTerminal from 'qrcode-terminal';
 import QRCode from 'qrcode';
-import pino from 'pino';
+import P from 'pino';
 import { SocksProxyAgent } from 'socks-proxy-agent';
 import 'dotenv/config';
 
-import { masterPool, getClientPool } from '../config/database.js';
+import { adminPool, withTenant } from '../config/database.js';
+import { logger } from '../utils/logger.js';
 
 const SESSIONS_DIR = process.env.SESSIONS_DIR || './sessions_data';
 
+// Logger Baileys dédié — niveau silent, AUCUN log de contenu WhatsApp.
+// Doit rester silent en production. Toute exception est remontée via les
+// events `connection.update` et tracée par Winston côté relayz (sans contenu).
+const baileysLogger = P({ level: 'silent' });
+
 /**
- * Une instance par session WhatsApp. Isolée : un crash/ban d'une session
+ * Une instance par tenant WhatsApp. Isolée : un crash/ban d'une session
  * n'affecte aucune autre.
  */
 class WhatsAppSession {
-  constructor({ clientId, sessionId, dbName, proxyUrl }) {
-    this.clientId = clientId;
+  constructor({ tenantId, sessionId, proxyUrl }) {
+    this.tenantId  = tenantId;
     this.sessionId = sessionId;
-    this.dbName = dbName;
-    this.proxyUrl = proxyUrl;
-    this.sock = null;
-    this.qrDataUrl = null;     // base64 PNG pour l'UI web
-    this.qrAscii = null;       // version terminal
-    this.status = 'idle';      // idle | connecting | qr | connected | closed
-    this.logger = pino({ level: 'warn' }).child({ session: sessionId });
+    this.proxyUrl  = proxyUrl;
+    this.sock      = null;
+    this.qrDataUrl = null;   // base64 PNG servi à l'UI web
+    this.status    = 'idle'; // idle | connecting | qr | connected | closed
   }
 
   async start() {
@@ -41,15 +52,16 @@ class WhatsAppSession {
 
     const { state, saveCreds } = await useMultiFileAuthState(authDir);
     const { version } = await fetchLatestBaileysVersion();
-
     const agent = this.proxyUrl ? new SocksProxyAgent(this.proxyUrl) : undefined;
 
     this.sock = makeWASocket({
       version,
       auth: state,
-      logger: this.logger,
+      // Logger silent : Baileys n'écrit rien — ni JID, ni contenu, ni clés.
+      logger: baileysLogger,
+      // QR servi via l'UI HTTPS uniquement, jamais sur stdout.
       printQRInTerminal: false,
-      browser: ['Warelay', 'Chrome', '1.0'],
+      browser: ['Relayz', 'Chrome', '1.0'],
       agent,
       fetchAgent: agent,
     });
@@ -64,33 +76,30 @@ class WhatsAppSession {
 
     if (qr) {
       this.status = 'qr';
-      this.qrAscii = '';
-      qrcodeTerminal.generate(qr, { small: true }, (str) => {
-        this.qrAscii = str;
-        console.log(`\n[${this.sessionId}] Scanne ce QR :\n${str}`);
-      });
       this.qrDataUrl = await QRCode.toDataURL(qr);
+      logger.info({ sessionId: this.sessionId }, 'QR prêt');
     }
 
     if (connection === 'open') {
       this.status = 'connected';
       this.qrDataUrl = null;
-      this.qrAscii = null;
-      console.log(`[${this.sessionId}] ✅ connecté`);
+      logger.info({ sessionId: this.sessionId }, 'session connectée');
     }
 
     if (connection === 'close') {
       const code = new Boom(lastDisconnect?.error)?.output?.statusCode;
       const shouldReconnect = code !== DisconnectReason.loggedOut;
       this.status = shouldReconnect ? 'connecting' : 'closed';
-      console.log(`[${this.sessionId}] connexion fermée (code=${code}), reconnect=${shouldReconnect}`);
+      logger.warn(
+        { sessionId: this.sessionId, code, reconnect: shouldReconnect },
+        'connexion fermée'
+      );
       if (shouldReconnect) await this.start();
     }
   }
 
   async onIncomingMessages({ messages }) {
     if (this.status !== 'connected') return;
-    const pool = getClientPool(this.dbName);
 
     for (const msg of messages) {
       if (!msg.message || msg.key.fromMe) continue;
@@ -103,23 +112,31 @@ class WhatsAppSession {
         msg.message.extendedTextMessage?.text ||
         '[message non textuel]';
 
-      const { rows } = await pool.query(
-        'SELECT id FROM contacts WHERE numero = $1',
-        [numero]
-      );
-      if (rows.length === 0) continue; // pas un contact qu'on a démarché
+      // Toute écriture passe par withTenant — RLS imposera tenant_id côté DB.
+      await withTenant(this.tenantId, async (client) => {
+        const { rows } = await client.query(
+          'SELECT id FROM contacts WHERE numero = $1',
+          [numero]
+        );
+        if (rows.length === 0) return; // pas un contact démarché
 
-      const contactId = rows[0].id;
-      await pool.query(
-        `INSERT INTO reponses (contact_id, contenu) VALUES ($1, $2)`,
-        [contactId, contenu]
-      );
-      await pool.query(
-        `UPDATE contacts SET statut = 'repondu' WHERE id = $1 AND statut <> 'blacklist'`,
-        [contactId]
-      );
-      console.log(`[${this.sessionId}] ← réponse de ${numero}`);
-      // Produit 2 : déclencher analyse IA Ollama ici.
+        const contactId = rows[0].id;
+        await client.query(
+          `INSERT INTO reponses (tenant_id, contact_id, contenu)
+           VALUES (current_setting('app.current_tenant')::uuid, $1, $2)`,
+          [contactId, contenu]
+        );
+        await client.query(
+          `UPDATE contacts SET statut = 'repondu'
+            WHERE id = $1 AND statut <> 'blacklist'`,
+          [contactId]
+        );
+      });
+
+      // Log sans contenu et sans numéro brut — la redaction Winston coupe
+      // de toute façon, mais on évite même de passer la valeur.
+      logger.info({ sessionId: this.sessionId }, 'réponse entrante traitée');
+      // Produit 2 : déclenchement analyse IA Ollama via VPS dédié (hors fichier).
     }
   }
 
@@ -127,50 +144,53 @@ class WhatsAppSession {
     if (this.status !== 'connected') {
       throw new Error(`session ${this.sessionId} non connectée (statut=${this.status})`);
     }
-    const jid = `${numero.replace(/[^\d]/g, '')}@s.whatsapp.net`;
+    const jid = `${String(numero).replace(/[^\d]/g, '')}@s.whatsapp.net`;
     return this.sock.sendMessage(jid, { text });
   }
 
   async logout() {
-    try { await this.sock?.logout(); } catch {}
+    try { await this.sock?.logout(); } catch { /* socket déjà mort */ }
     this.status = 'closed';
   }
 }
 
-/** Registre global des sessions actives, indexé par clientId. */
+// -----------------------------------------------------------------------------
+// Registre global des sessions actives, indexé par tenantId (UUID string).
+// -----------------------------------------------------------------------------
 const registry = new Map();
 
 export async function loadAllActiveSessions() {
-  const { rows } = await masterPool.query(
-    'SELECT id, session_id, db_name, proxy_url FROM clients WHERE actif = TRUE'
+  // Lecture cross-tenant légitime : on tape la table de référence `tenants`
+  // via le pool admin (rôle propriétaire), aucune table métier n'est touchée.
+  const { rows } = await adminPool.query(
+    'SELECT id, session_id, proxy_url FROM tenants WHERE actif = TRUE'
   );
   for (const row of rows) {
     await getOrStartSession({
-      clientId: row.id,
+      tenantId:  row.id,
       sessionId: row.session_id,
-      dbName: row.db_name,
-      proxyUrl: row.proxy_url,
+      proxyUrl:  row.proxy_url,
     });
   }
-  console.log(`[sessions] ${rows.length} session(s) lancée(s)`);
+  logger.info({ count: rows.length }, 'sessions actives chargées');
 }
 
-export async function getOrStartSession({ clientId, sessionId, dbName, proxyUrl }) {
-  if (registry.has(clientId)) return registry.get(clientId);
-  const s = new WhatsAppSession({ clientId, sessionId, dbName, proxyUrl });
-  registry.set(clientId, s);
+export async function getOrStartSession({ tenantId, sessionId, proxyUrl }) {
+  if (registry.has(tenantId)) return registry.get(tenantId);
+  const s = new WhatsAppSession({ tenantId, sessionId, proxyUrl });
+  registry.set(tenantId, s);
   await s.start();
   return s;
 }
 
-export function getSession(clientId) {
-  return registry.get(Number(clientId));
+export function getSession(tenantId) {
+  return registry.get(tenantId);
 }
 
 export function listSessions() {
   return [...registry.values()].map((s) => ({
-    clientId: s.clientId,
+    tenantId:  s.tenantId,
     sessionId: s.sessionId,
-    status: s.status,
+    status:    s.status,
   }));
 }

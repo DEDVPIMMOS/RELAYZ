@@ -1,42 +1,58 @@
+// =============================================================================
+// relayz — routes contacts (RLS)
+// =============================================================================
+// Toutes les requêtes passent par req.db() → withTenant() → RLS PostgreSQL.
+// Aucun appel direct à pool.query() sur les tables tenant.
+// =============================================================================
+
 import { Router } from 'express';
-import { masterPool, getClientPool } from '../config/database.js';
-import { parseContactBlock, importContacts } from '../services/contactImporter.js';
+import { z } from 'zod';
+
 import { requireAdmin } from '../middleware/auth.js';
+import { tenantMiddleware } from '../middleware/tenant.js';
+import { validateBody } from '../utils/validate.js';
+import { parseContactBlock, importContacts } from '../services/contactImporter.js';
 
-const router = Router();
+// mergeParams: true → on récupère :tenantId hérité du parent (index.js).
+const router = Router({ mergeParams: true });
 router.use(requireAdmin);
+router.use(tenantMiddleware);
 
-async function resolveClient(req, res) {
-  const { rows } = await masterPool.query(
-    `SELECT id, db_name FROM clients WHERE id = $1`,
-    [req.params.clientId]
-  );
-  if (rows.length === 0) {
-    res.status(404).json({ error: 'client introuvable' });
-    return null;
+const importSchema = z.object({
+  raw: z.string().min(1).max(1_000_000), // ~1 Mio de texte brut max
+}).strict();
+
+// -----------------------------------------------------------------------------
+// GET /api/tenants/:tenantId/contacts
+// -----------------------------------------------------------------------------
+router.get('/', async (req, res, next) => {
+  try {
+    const rows = await req.db(async (client) => {
+      const { rows } = await client.query(
+        `SELECT id, prenom, numero, statut, date_ajout, date_dernier_envoi
+           FROM contacts
+          ORDER BY id DESC
+          LIMIT 1000`
+      );
+      return rows;
+    });
+    res.json(rows);
+  } catch (err) {
+    next(err);
   }
-  return rows[0];
-}
-
-router.get('/:clientId/contacts', async (req, res) => {
-  const client = await resolveClient(req, res);
-  if (!client) return;
-  const { rows } = await getClientPool(client.db_name).query(
-    `SELECT id, prenom, numero, statut, date_ajout, date_dernier_envoi
-       FROM contacts ORDER BY id DESC LIMIT 1000`
-  );
-  res.json(rows);
 });
 
-router.post('/:clientId/contacts/import', async (req, res) => {
-  const client = await resolveClient(req, res);
-  if (!client) return;
-  const { raw } = req.body || {};
-  if (!raw) return res.status(400).json({ error: 'champ raw requis (texte copier-coller)' });
-
-  const { contacts, errors } = parseContactBlock(raw);
-  const result = await importContacts(client.db_name, contacts);
-  res.json({ ...result, parse_errors: errors });
+// -----------------------------------------------------------------------------
+// POST /api/tenants/:tenantId/contacts/import — import bulk depuis texte brut
+// -----------------------------------------------------------------------------
+router.post('/import', validateBody(importSchema), async (req, res, next) => {
+  try {
+    const { contacts, errors } = parseContactBlock(req.body.raw);
+    const result = await importContacts(req.tenantId, contacts);
+    res.json({ ...result, parse_errors: errors });
+  } catch (err) {
+    next(err);
+  }
 });
 
 export default router;

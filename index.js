@@ -1,47 +1,95 @@
+// =============================================================================
+// relayz — bootstrap Express
+// =============================================================================
+
 import express from 'express';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import 'dotenv/config';
 
 import { loadAllActiveSessions } from './src/sessions/sessionManager.js';
 import { startScheduler } from './src/services/messageSender.js';
+import { logger } from './src/utils/logger.js';
 
-import clientsRouter from './src/routes/clients.js';
-import sessionsRouter from './src/routes/sessions.js';
-import contactsRouter from './src/routes/contacts.js';
+import tenantsRouter   from './src/routes/tenants.js';
+import sessionsRouter  from './src/routes/sessions.js';
+import contactsRouter  from './src/routes/contacts.js';
 import campagnesRouter from './src/routes/campagnes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 
+// -----------------------------------------------------------------------------
+// Sécurité HTTP
+// -----------------------------------------------------------------------------
+app.disable('x-powered-by');
+app.set('trust proxy', false); // Tailscale → pas de proxy à faire confiance.
+
+app.use(helmet({
+  contentSecurityPolicy: {
+    useDefaults: true,
+    directives: {
+      defaultSrc: ["'self'"],
+      imgSrc:     ["'self'", 'data:'], // data: pour QR codes en base64
+      scriptSrc:  ["'self'"],
+      styleSrc:   ["'self'", "'unsafe-inline'"],
+      objectSrc:  ["'none'"],
+      frameAncestors: ["'none'"],
+    },
+  },
+  crossOriginEmbedderPolicy: false,
+}));
+
+// Rate limit global sur /api/*. 300 requêtes / 15 min / IP : large pour le
+// dashboard, suffisamment serré pour bloquer du brute-force ADMIN_TOKEN.
+app.use('/api', rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+}));
+
+// -----------------------------------------------------------------------------
+// Body parsing
+// -----------------------------------------------------------------------------
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
+// -----------------------------------------------------------------------------
+// Routes
+// -----------------------------------------------------------------------------
 app.get('/api/health', (_req, res) => res.json({ ok: true, ts: Date.now() }));
 
-app.use('/api/clients', clientsRouter);
+app.use('/api/tenants',  tenantsRouter);
 app.use('/api/sessions', sessionsRouter);
-app.use('/api', contactsRouter);   // /api/:clientId/contacts...
-app.use('/api', campagnesRouter);  // /api/:clientId/campagnes...
+// Sous-routes tenant — :tenantId hérité via mergeParams dans chaque router.
+app.use('/api/tenants/:tenantId/contacts',  contactsRouter);
+app.use('/api/tenants/:tenantId/campagnes', campagnesRouter);
 
+// -----------------------------------------------------------------------------
+// Error handler — ne fuite jamais la stack en prod.
+// -----------------------------------------------------------------------------
 app.use((err, _req, res, _next) => {
-  console.error('[express]', err);
-  res.status(500).json({ error: err.message });
+  logger.error({ err: err.message, stack: err.stack }, 'erreur HTTP non rattrapée');
+  res.status(500).json({ error: 'internal' });
 });
 
+// -----------------------------------------------------------------------------
+// Boot
+// -----------------------------------------------------------------------------
 const PORT = Number(process.env.PORT) || 3000;
 
 async function main() {
   await loadAllActiveSessions();
   startScheduler();
   app.listen(PORT, () => {
-    console.log(`\n🚀 Warelay sur http://localhost:${PORT}`);
-    console.log(`   Dashboard : http://localhost:${PORT}/`);
-    console.log(`   ADMIN_TOKEN requis pour /api/* (header Authorization: Bearer <token>)\n`);
+    logger.info({ port: PORT }, 'relayz démarré');
   });
 }
 
-main().catch((e) => {
-  console.error('[boot] fatal:', e);
+main().catch((err) => {
+  logger.error({ err: err.message, stack: err.stack }, 'boot fatal');
   process.exit(1);
 });

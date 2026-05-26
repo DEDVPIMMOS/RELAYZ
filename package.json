@@ -1,25 +1,28 @@
 {
-  "name": "warelay",
-  "version": "0.1.0",
-  "description": "SaaS multi-tenant de relances WhatsApp pour revendeurs (sneakers/streetwear). Baileys + PostgreSQL + IA locale.",
+  "name": "relayz",
+  "version": "0.2.0",
+  "description": "SaaS multi-tenant de relances WhatsApp pour revendeurs (sneakers/streetwear). Baileys + PostgreSQL RLS + IA locale.",
   "main": "index.js",
+  "type": "module",
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "db:init": "node src/db/initMasterDb.js",
-    "db:create-client": "node src/db/createClientDb.js"
+    "db:init": "psql -U relayz_owner -d relayz -f src/db/rls_schema.sql"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
-    "@whiskeysockets/baileys": "^6.7.9",
+    "@whiskeysockets/baileys": "6.7.9",
     "axios": "^1.7.7",
     "dotenv": "^16.4.5",
     "express": "^4.21.1",
+    "express-rate-limit": "^7.4.1",
+    "helmet": "^8.0.0",
     "pg": "^8.13.1",
     "pino": "^9.5.0",
     "qrcode": "^1.5.4",
-    "qrcode-terminal": "^0.12.0",
-    "socks-proxy-agent": "^8.0.4"
+    "socks-proxy-agent": "^8.0.4",
+    "winston": "^3.17.0",
+    "zod": "^3.23.8"
   },
   "engines": {
     "node": ">=20"
