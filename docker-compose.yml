@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: warelay-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: warelay
+      POSTGRES_PASSWORD: changeme
+      POSTGRES_DB: warelay_master
+    ports:
+      - "5432:5432"
+    volumes:
+      - warelay_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U warelay -d warelay_master"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: warelay-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - warelay_ollama:/root/.ollama
+    # Pour GPU NVIDIA (Linux uniquement) décommenter :
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - capabilities: [gpu]
+
+  # Adminer = UI web pour inspecter les bases (utile en dev).
+  adminer:
+    image: adminer:latest
+    container_name: warelay-adminer
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:
+  warelay_pgdata:
+  warelay_ollama:
