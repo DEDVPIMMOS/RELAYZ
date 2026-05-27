@@ -1,225 +1,24 @@
 <!DOCTYPE html>
 <html lang="fr">
 <head>
-<meta charset="UTF-8">
-<title>Warelay — Dashboard</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  :root { --bg:#0b0d10; --panel:#14181d; --line:#222a33; --text:#e6edf3; --muted:#8b949e; --accent:#2ea043; --warn:#d29922; --err:#f85149; }
-  * { box-sizing:border-box; }
-  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; background:var(--bg); color:var(--text); }
-  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:16px; }
-  header h1 { margin:0; font-size:18px; }
-  header input { background:var(--panel); border:1px solid var(--line); color:var(--text); padding:6px 10px; border-radius:6px; width:320px; }
-  main { display:grid; grid-template-columns: 280px 1fr; min-height:calc(100vh - 57px); }
-  aside { border-right:1px solid var(--line); padding:12px; }
-  aside h2 { font-size:12px; text-transform:uppercase; color:var(--muted); margin:8px 4px; }
-  .client { padding:8px 10px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; }
-  .client:hover { background:var(--panel); }
-  .client.active { background:var(--panel); border:1px solid var(--line); }
-  .badge { font-size:11px; padding:2px 6px; border-radius:10px; background:#222; }
-  .badge.connected { background:var(--accent); }
-  .badge.qr { background:var(--warn); color:#000; }
-  .badge.closed,.badge.idle { background:#444; }
-  section { padding:20px 24px; }
-  .panel { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:16px; }
-  .panel h3 { margin:0 0 12px; font-size:14px; }
-  button { background:var(--accent); color:#fff; border:0; padding:8px 14px; border-radius:6px; cursor:pointer; font-weight:600; }
-  button.secondary { background:#30363d; }
-  button.danger { background:var(--err); }
-  textarea, input[type=text] { width:100%; background:#0d1117; color:var(--text); border:1px solid var(--line); border-radius:6px; padding:8px; font:13px monospace; }
-  textarea { min-height:120px; resize:vertical; }
-  table { width:100%; border-collapse:collapse; font-size:13px; }
-  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
-  th { color:var(--muted); font-weight:600; font-size:12px; text-transform:uppercase; }
-  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
-  .stat { background:#0d1117; border:1px solid var(--line); border-radius:6px; padding:12px; }
-  .stat .n { font-size:24px; font-weight:700; }
-  .stat .l { font-size:12px; color:var(--muted); }
-  .qr img { max-width:240px; background:#fff; padding:8px; border-radius:6px; }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  .muted { color:var(--muted); }
-  .pill { font-size:11px; padding:2px 8px; border-radius:10px; background:#30363d; }
-  .pill.envoye { background:#1f6feb; }
-  .pill.repondu { background:var(--accent); }
-  .pill.pas_interesse { background:#6e7681; }
-</style>
+  <meta charset="UTF-8">
+  <title>relayz — Tableau de bord</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="stylesheet" href="/css/styles.css">
 </head>
 <body>
-<header>
-  <h1>📡 Warelay</h1>
-  <input id="token" type="password" placeholder="ADMIN_TOKEN…">
-  <button id="saveToken" class="secondary">OK</button>
-  <span id="health" class="muted"></span>
+
+<header class="top">
+  <div class="logo">relayz<span class="dot">.</span></div>
+  <div class="spacer"></div>
+  <span id="health" class="health"></span>
+  <button id="logout" class="secondary">Déconnexion</button>
 </header>
-<main>
-  <aside>
-    <h2>Clients</h2>
-    <div id="clientsList"></div>
-    <h2>Nouveau client</h2>
-    <input id="newNom" type="text" placeholder="Nom"><br><br>
-    <input id="newEmail" type="text" placeholder="email@..."><br><br>
-    <select id="newForfait" style="width:100%;background:#0d1117;color:var(--text);border:1px solid var(--line);padding:6px;border-radius:6px;">
-      <option value="1">Forfait 1 (300€)</option>
-      <option value="2">Forfait 2 (500€)</option>
-    </select><br><br>
-    <button id="createClient">Créer</button>
-  </aside>
-  <section id="detail">
-    <p class="muted">Sélectionne un client à gauche.</p>
-  </section>
+
+<main id="root">
+  <!-- rendu par js/app.js -->
 </main>
 
-<script>
-const $ = (s) => document.querySelector(s);
-let TOKEN = localStorage.getItem('warelay_token') || '';
-let selected = null;
-$('#token').value = TOKEN;
-
-$('#saveToken').onclick = () => { TOKEN = $('#token').value.trim(); localStorage.setItem('warelay_token', TOKEN); refreshClients(); };
-
-async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, {
-    ...opts,
-    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + TOKEN, ...(opts.headers||{}) },
-  });
-  if (!res.ok) throw new Error((await res.json().catch(()=>({error:res.statusText}))).error);
-  return res.json();
-}
-
-async function refreshClients() {
-  try {
-    const clients = await api('/clients');
-    const sessions = await api('/sessions');
-    const sMap = Object.fromEntries(sessions.map(s => [s.clientId, s.status]));
-    $('#clientsList').innerHTML = clients.map(c => `
-      <div class="client ${selected===c.id?'active':''}" onclick="selectClient(${c.id})">
-        <span>${escapeHtml(c.nom)} <small class="muted">·F${c.forfait}</small></span>
-        <span class="badge ${sMap[c.id]||'idle'}">${sMap[c.id]||'idle'}</span>
-      </div>`).join('');
-    $('#health').textContent = `${clients.length} client(s)`;
-  } catch (e) { $('#health').textContent = '⚠ ' + e.message; }
-}
-
-window.selectClient = async (id) => { selected = id; await renderDetail(); refreshClients(); };
-
-async function renderDetail() {
-  if (!selected) return;
-  const cid = selected;
-  $('#detail').innerHTML = `<p class="muted">Chargement…</p>`;
-  let qr = {}, stats = {}, contacts = [], camps = [];
-  try {
-    [qr, stats, contacts, camps] = await Promise.all([
-      api(`/sessions/${cid}/qr`),
-      api(`/${cid}/stats`),
-      api(`/${cid}/contacts`),
-      api(`/${cid}/campagnes`),
-    ]);
-  } catch (e) { $('#detail').innerHTML = `<p style="color:var(--err)">${e.message}</p>`; return; }
-
-  const qrBlock = qr.status === 'connected'
-    ? `<span class="badge connected">WhatsApp connecté</span>`
-    : qr.qr_data_url
-      ? `<div class="qr"><img src="${qr.qr_data_url}"><p class="muted">Scanne ce QR depuis WhatsApp (Appareils liés)</p></div>`
-      : `<p class="muted">Statut : ${qr.status} — en attente du QR…</p>`;
-
-  $('#detail').innerHTML = `
-    <div class="panel"><h3>Session WhatsApp</h3>${qrBlock}
-      <div class="row" style="margin-top:8px;">
-        <button class="secondary" onclick="renderDetail()">Rafraîchir</button>
-        <button class="danger" onclick="logoutSession(${cid})">Déconnecter</button>
-      </div>
-    </div>
-
-    <div class="panel"><h3>Stats du jour</h3>
-      <div class="stats">
-        <div class="stat"><div class="n">${stats.envoyes_aujourdhui}</div><div class="l">Envoyés aujourd'hui</div></div>
-        <div class="stat"><div class="n">${stats.reponses_aujourdhui}</div><div class="l">Réponses aujourd'hui</div></div>
-        <div class="stat"><div class="n">${stats.file_en_attente}</div><div class="l">En attente (file)</div></div>
-        <div class="stat"><div class="n">${(stats.contacts_par_statut.find(s=>s.statut==='nouveau')?.n)||0}</div><div class="l">Contacts à démarcher</div></div>
-      </div>
-    </div>
-
-    <div class="panel"><h3>Importer des contacts</h3>
-      <p class="muted">Format : un par ligne — <code>Prénom 0612345678</code></p>
-      <textarea id="importRaw" placeholder="Karim 0612345678\nLéa +33687654321"></textarea>
-      <div class="row" style="margin-top:8px;"><button onclick="importContacts(${cid})">Importer</button><span id="importResult" class="muted"></span></div>
-    </div>
-
-    <div class="panel"><h3>Nouvelle campagne</h3>
-      <input id="campNom" type="text" placeholder="Nom (ex: Drop Jordan 4 - mai)"><br><br>
-      <p class="muted">Templates (un par ligne, variable disponible : <code>{{prenom}}</code>) :</p>
-      <textarea id="campTemplates" placeholder="Salut {{prenom}}, on vient de recevoir la Jordan 4 en taille 42, t'es chaud ?\nHello {{prenom}} 👀 nouveau drop dispo, je te montre ?"></textarea>
-      <div class="row" style="margin-top:8px;"><button onclick="createCampagne(${cid})">Créer</button></div>
-    </div>
-
-    <div class="panel"><h3>Campagnes (${camps.length})</h3>
-      <table><thead><tr><th>Nom</th><th>Statut</th><th>Envoyés</th><th>En file</th><th></th></tr></thead>
-      <tbody>${camps.map(c => `
-        <tr>
-          <td>${escapeHtml(c.nom)}</td>
-          <td><span class="pill">${c.statut}</span></td>
-          <td>${c.envoyes}</td>
-          <td>${c.en_attente}</td>
-          <td>
-            <button onclick="lancerCampagne(${cid}, ${c.id})">Lancer sur les nouveaux</button>
-            <button class="secondary" onclick="pauseCampagne(${cid}, ${c.id})">Pause</button>
-          </td>
-        </tr>`).join('')}</tbody></table>
-    </div>
-
-    <div class="panel"><h3>Contacts (${contacts.length})</h3>
-      <table><thead><tr><th>Prénom</th><th>Numéro</th><th>Statut</th><th>Dernier envoi</th></tr></thead>
-      <tbody>${contacts.slice(0,200).map(c => `
-        <tr>
-          <td>${escapeHtml(c.prenom)}</td>
-          <td>${c.numero}</td>
-          <td><span class="pill ${c.statut}">${c.statut}</span></td>
-          <td class="muted">${c.date_dernier_envoi ? new Date(c.date_dernier_envoi).toLocaleString('fr-FR') : '—'}</td>
-        </tr>`).join('')}</tbody></table>
-    </div>
-  `;
-}
-
-window.importContacts = async (cid) => {
-  const raw = $('#importRaw').value;
-  try { const r = await api(`/${cid}/contacts/import`, { method:'POST', body: JSON.stringify({ raw }) });
-    $('#importResult').textContent = `✓ ${r.inserted} insérés, ${r.skipped} doublons, ${r.parse_errors.length} erreurs`;
-    setTimeout(renderDetail, 800);
-  } catch (e) { $('#importResult').textContent = '⚠ ' + e.message; }
-};
-
-window.createCampagne = async (cid) => {
-  const nom = $('#campNom').value.trim();
-  const templates = $('#campTemplates').value.split('\n').map(s=>s.trim()).filter(Boolean);
-  await api(`/${cid}/campagnes`, { method:'POST', body: JSON.stringify({ nom, templates }) });
-  renderDetail();
-};
-
-window.lancerCampagne = async (cid, campId) => {
-  if (!confirm('Lancer la campagne sur tous les contacts au statut "nouveau" ?')) return;
-  const r = await api(`/${cid}/campagnes/${campId}/lancer`, { method:'POST', body: '{}' });
-  alert(`${r.scheduled} messages programmés.\nPremier : ${new Date(r.firstAt).toLocaleString('fr-FR')}\nDernier : ${new Date(r.lastAt).toLocaleString('fr-FR')}`);
-  renderDetail();
-};
-
-window.pauseCampagne = async (cid, campId) => { await api(`/${cid}/campagnes/${campId}/pause`, { method:'POST' }); renderDetail(); };
-window.logoutSession = async (cid) => { await api(`/sessions/${cid}/logout`, { method:'POST' }); renderDetail(); };
-
-$('#createClient').onclick = async () => {
-  const nom = $('#newNom').value.trim();
-  const email = $('#newEmail').value.trim();
-  const forfait = Number($('#newForfait').value);
-  if (!nom || !email) return alert('nom + email');
-  const c = await api('/clients', { method:'POST', body: JSON.stringify({ nom, email, forfait }) });
-  $('#newNom').value=''; $('#newEmail').value='';
-  selected = c.id; renderDetail(); refreshClients();
-};
-
-function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));}
-
-refreshClients();
-setInterval(() => { if (selected) renderDetail(); refreshClients(); }, 8000);
-</script>
+<script type="module" src="/js/app.js"></script>
 </body>
 </html>
