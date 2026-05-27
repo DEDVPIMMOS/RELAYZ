@@ -1,48 +1,77 @@
+# =============================================================================
+# relayz — docker-compose (dev local)
+# =============================================================================
+# En prod :
+#   - PostgreSQL tourne sur une instance dédiée (managed ou VM derrière
+#     Tailscale), pas dans un conteneur partagé avec l'app.
+#   - Ollama tourne sur un VPS séparé (cf. CONTEXT.md → "Ollama centralisé").
+#   - L'app Node tourne sous PM2 (ecosystem.config.cjs), pas docker-compose.
+#
+# Ce fichier sert à monter rapidement un environnement de dev local :
+#   PostgreSQL + rôles RLS pré-configurés + Adminer + Ollama (test Produit 2).
+#
+# Ports bindés sur 127.0.0.1 — jamais d'expose sur 0.0.0.0 même en dev.
+# =============================================================================
+
 services:
   postgres:
     image: postgres:16-alpine
-    container_name: warelay-postgres
+    container_name: relayz-postgres
     restart: unless-stopped
     environment:
-      POSTGRES_USER: warelay
-      POSTGRES_PASSWORD: changeme
-      POSTGRES_DB: warelay_master
+      # Superuser bootstrap (utilisé uniquement par le script d'init pour
+      # créer relayz_owner et relayz_app).
+      POSTGRES_USER:     postgres
+      POSTGRES_PASSWORD: ${POSTGRES_SUPER_PASSWORD:-changeme-postgres}
+      POSTGRES_DB:       postgres
+
+      # Passwords des rôles applicatifs — lus par /docker-entrypoint-initdb.d.
+      # Doivent matcher .env (PG_ADMIN_PASSWORD / PG_APP_PASSWORD).
+      RELAYZ_OWNER_PASSWORD: ${PG_ADMIN_PASSWORD:-changeme-owner}
+      RELAYZ_APP_PASSWORD:   ${PG_APP_PASSWORD:-changeme-app}
     ports:
-      - "5432:5432"
+      # Bind localhost only — pas d'expose externe.
+      - "127.0.0.1:5432:5432"
     volumes:
-      - warelay_pgdata:/var/lib/postgresql/data
+      - relayz_pgdata:/var/lib/postgresql/data
+      # Scripts d'init exécutés une seule fois au premier démarrage.
+      - ./docker/init:/docker-entrypoint-initdb.d:ro
+      # Schéma RLS canonique monté en lecture seule, consommé par 01-init-relayz.sh.
+      - ./src/db:/relayz-sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U warelay -d warelay_master"]
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  ollama:
-    image: ollama/ollama:latest
-    container_name: warelay-ollama
-    restart: unless-stopped
-    ports:
-      - "11434:11434"
-    volumes:
-      - warelay_ollama:/root/.ollama
-    # Pour GPU NVIDIA (Linux uniquement) décommenter :
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - capabilities: [gpu]
-
-  # Adminer = UI web pour inspecter les bases (utile en dev).
+  # Adminer : UI web pour inspecter la base relayz en dev.
+  # En prod, accès Postgres uniquement via Tailscale + psql admin.
   adminer:
     image: adminer:latest
-    container_name: warelay-adminer
+    container_name: relayz-adminer
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     depends_on:
       postgres:
         condition: service_healthy
 
+  # Ollama LOCAL pour développer/tester le Produit 2 (analyse IA des réponses).
+  # En prod, ce service N'EST PAS déployé ici — un VPS dédié héberge Ollama
+  # et le serveur relayz l'atteint via Tailscale (cf. SECURITY.md § 1).
+  ollama:
+    image: ollama/ollama:latest
+    container_name: relayz-ollama
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - relayz_ollama:/root/.ollama
+    profiles:
+      # Activé uniquement avec : docker compose --profile ai up -d
+      # Évite de tirer le runtime LLM quand on bosse sur l'app.
+      - ai
+
 volumes:
-  warelay_pgdata:
-  warelay_ollama:
+  relayz_pgdata:
+  relayz_ollama:
