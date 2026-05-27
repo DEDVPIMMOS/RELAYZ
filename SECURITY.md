@@ -116,7 +116,67 @@ RESET ROLE;
 
 ---
 
-## 4. Réponse à incident
+## 4. Procédure d'audit upgrade Baileys
+
+Baileys est épinglée en version **exacte** (cf. attaque `lotusbail` déc 2025).
+Toute montée de version — même mineure, même pour patcher une CVE — suit
+cette procédure obligatoire avant merge.
+
+1. **Lire l'advisory** (GitHub Security ou source de l'alerte).
+   - Récupérer le SHA du commit de fix officiel.
+   - Vérifier la sévérité, le scope (versions affectées), le `remediation_developer`.
+   ```bash
+   gh api repos/WhiskeySockets/Baileys/security-advisories/<GHSA-ID>
+   ```
+
+2. **Vérifier le commit de fix lui-même.**
+   - Auteur = mainteneur officiel (Rajeh Taher / `purpshell`, Cassio Santos, ou contributeur connu identifiable).
+   - Fichiers modifiés cohérents avec la nature du fix (un patch de logique côté `src/Utils/process-message.ts` n'a aucune raison de toucher `package.json` ou un script de build).
+   - Diff lisible : le patch doit faire ce que l'advisory annonce, rien d'autre.
+   ```bash
+   gh api repos/WhiskeySockets/Baileys/commits/<SHA> \
+     --jq '{author: .commit.author.name, files: [.files[].filename], message: .commit.message}'
+   ```
+
+3. **Auditer le diff complet `<version-actuelle>...<version-cible>`.**
+   - Compter les commits ; au-delà de ~20, lister les auteurs et chercher tout pattern suspect (nouveau contributeur ajoutant des changements ailleurs que le fix).
+   - Repérer toute modif touchant : ajout/changement de dépendance dans `package.json`, scripts npm (`postinstall`, `preinstall`), workflows GitHub, ou code crypto.
+   ```bash
+   gh api repos/WhiskeySockets/Baileys/compare/v<old>...v<new> \
+     --jq '.commits[] | "\(.sha[0:7]) \(.commit.author.name) \(.commit.message | split("\n")[0])"'
+   ```
+
+4. **Vérifications croisées.**
+   - `socket.dev` sur la nouvelle version : pas de nouveau risque flag.
+   - `npm audit` après bump : ramener le compteur à 0 vulnérabilité.
+
+5. **Repin + lockfile.**
+   - `package.json` : version exacte, sans `^` ni `~`.
+   - Supprimer `package-lock.json` puis `npm install` (lockfile reconstruit from scratch — évite de garder des résolveurs hérités d'une ancienne arborescence).
+   - Committer `package.json` + `package-lock.json` ensemble.
+
+6. **Staging 24h** avant rollout prod sur les Pi clients.
+
+### Référence : audit du 27 mai 2026 (CVE-2026-48063)
+
+Application réelle de la procédure ci-dessus :
+- Advisory **GHSA-qvv5-jq5g-4cgg** (severity critical) : spoofing
+  `messages.upsert` via `protocolMessage` malformé.
+- Fix commit officiel `3beb08e` par `purpshell` (= `remediation_developer`
+  de l'advisory). Modifie uniquement `src/Utils/process-message.ts` —
+  restreint le guard aux protocol message types self-only
+  (HISTORY_SYNC_NOTIFICATION, APP_STATE_SYNC_KEY_SHARE,
+  LID_MIGRATION_MAPPING_SYNC, PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE),
+  mirror de l'implémentation whatsmeow.
+- Diff `v6.7.9...v6.7.22` : 199 commits, contributeurs identifiés (Rajeh
+  Taher, Cassio Santos, canove, João Lucas, vini, AstroX11). Aucun
+  pattern typosquat ni mainteneur compromis.
+- `npm audit` post-bump : **0 vulnérabilité**.
+- Repin : `"@whiskeysockets/baileys": "6.7.22"` (exact).
+
+---
+
+## 5. Réponse à incident
 
 ### Compromission session WhatsApp suspectée
 
@@ -148,7 +208,7 @@ RESET ROLE;
 
 ---
 
-## 5. Check-list pré-déploiement
+## 6. Check-list pré-déploiement
 
 - [ ] `npm audit` clean.
 - [ ] `package-lock.json` commit.
