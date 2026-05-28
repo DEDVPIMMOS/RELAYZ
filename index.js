@@ -27,20 +27,11 @@ const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', false); // Tailscale → pas de proxy à faire confiance.
 
-app.use(helmet({
-  contentSecurityPolicy: {
-    useDefaults: true,
-    directives: {
-      defaultSrc: ["'self'"],
-      imgSrc:     ["'self'", 'data:'], // data: pour QR codes en base64
-      scriptSrc:  ["'self'"],
-      styleSrc:   ["'self'", "'unsafe-inline'"],
-      objectSrc:  ["'none'"],
-      frameAncestors: ["'none'"],
-    },
-  },
-  crossOriginEmbedderPolicy: false,
-}));
+// CSP et HSTS désactivés : le serveur tourne en HTTP nu (accès via Tailscale,
+// pas de SSL). Le CSP par défaut de Helmet injecte `upgrade-insecure-requests`
+// qui forcerait le navigateur à charger les assets en https:// → échec.
+// À réactiver le jour où relayz passe derrière du TLS (Caddy/Nginx).
+app.use(helmet({ hsts: false, contentSecurityPolicy: false }));
 
 // Rate limit global sur /api/*. 300 requêtes / 15 min / IP : large pour le
 // dashboard, suffisamment serré pour bloquer du brute-force ADMIN_TOKEN.
