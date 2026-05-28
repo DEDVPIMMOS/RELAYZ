@@ -15,6 +15,18 @@ export function sleep(ms) {
 }
 
 /**
+ * Vrai si `date` tombe dans la fenêtre d'envoi [START_HOUR, END_HOUR[ (heure
+ * locale du serveur). Sert de garde-fou au scheduler : même si des messages
+ * en retard (rattrapage, retries) deviennent "dus" hors fenêtre, on ne les
+ * envoie qu'aux heures autorisées — buildSendSchedule ne protège que la
+ * planification, pas l'envoi réel.
+ */
+export function isWithinSendWindow(date = new Date()) {
+  const h = date.getHours();
+  return h >= START_HOUR && h < END_HOUR;
+}
+
+/**
  * Étale N envois sur la fenêtre du matin (par défaut 9h-13h).
  * Renvoie un tableau de Date (timestamps prévus), espacés de 60-90s aléatoires,
  * démarrant à START_HOUR si on est avant, sinon dans 1 minute.
@@ -42,15 +54,31 @@ export function buildSendSchedule(count, baseDate = new Date()) {
   return schedule;
 }
 
-/** Petite variation de typo : ajoute parfois un espace, change la ponctuation, etc. */
+/**
+ * Micro-variation pour éviter que deux messages soient strictement identiques
+ * (fingerprinting Meta). C'est un jitter secondaire : la rotation de templates
+ * (templateRotator) reste le mécanisme principal.
+ *
+ * Garantie : la sortie n'est JAMAIS byte-identique à l'entrée. On applique une
+ * transformation naturelle au hasard, puis un repli (toggle d'espace final,
+ * invisible à l'affichage) si la transformation n'a rien changé.
+ */
 export function microVary(text) {
-  const variants = [
-    (s) => s,
-    (s) => s.replace(/\.$/, ''),
-    (s) => s.replace(/!$/, '.'),
-    (s) => s.replace(/\s+/g, ' ').trim(),
-    (s) => s + ' ',
+  const input = String(text ?? '');
+  const transforms = [
+    (s) => s.replace(/\s{2,}/g, ' '), // normalise les espaces multiples
+    (s) => s.replace(/\.+$/, ''),     // retire le(s) point(s) final
+    (s) => s.replace(/!+$/, '.'),     // ! final → .
+    (s) => s.replace(/\.+$/, '…'),    // point final → points de suspension
+    (s) => s.replace(/,\s/, ', '),    // normalise l'espace après virgule
   ];
-  const pick = variants[Math.floor(Math.random() * variants.length)];
-  return pick(text);
+
+  // Applique une transformation tirée au hasard.
+  const t = transforms[Math.floor(Math.random() * transforms.length)];
+  let out = t(input).trimEnd();
+
+  // Repli : si rien n'a bougé, on alterne la présence d'un espace final
+  // (différence d'octets sans changement visible côté WhatsApp).
+  if (out === input) out = input.endsWith(' ') ? input.trimEnd() : input + ' ';
+  return out;
 }

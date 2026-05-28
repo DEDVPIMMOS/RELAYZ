@@ -10,7 +10,7 @@ import 'dotenv/config';
 
 import { adminPool, withTenant } from '../config/database.js';
 import { getSession } from '../sessions/sessionManager.js';
-import { buildSendSchedule, sleep, randomDelayMs } from '../utils/delays.js';
+import { buildSendSchedule, sleep, randomDelayMs, isWithinSendWindow } from '../utils/delays.js';
 import { pickTemplate, renderTemplate } from './templateRotator.js';
 import { logger } from '../utils/logger.js';
 
@@ -82,6 +82,10 @@ async function sentTodayCount(client) {
 async function processTenant(tenant) {
   const session = getSession(tenant.id);
   if (!session || session.status !== 'connected') return;
+
+  // Garde-fou anti-ban : aucun envoi hors de la fenêtre autorisée, même pour
+  // les messages en retard (rattrapage / retries devenus "dus" la nuit).
+  if (!isWithinSendWindow()) return;
 
   // 1. Décompte du jour + récupération de la fournée à traiter (1 transaction).
   const due = await withTenant(tenant.id, async (client) => {
@@ -160,6 +164,10 @@ async function processTenant(tenant) {
     // Délai aléatoire anti-pattern entre 2 envois.
     await sleep(randomDelayMs());
 
+    // La fenêtre a pu se fermer pendant le sleep (fournée longue arrivant
+    // jusqu'à 13h) → on stoppe, le reste repartira à la prochaine fenêtre.
+    if (!isWithinSendWindow()) break;
+
     // Recheck limite quotidienne — on coupe net si dépassée pendant la fournée.
     const stillBelow = await withTenant(tenant.id, async (client) =>
       (await sentTodayCount(client)) < DAILY_LIMIT
@@ -182,10 +190,11 @@ export function startScheduler() {
       const { rows: tenants } = await adminPool.query(
         `SELECT id, session_id FROM tenants WHERE actif = TRUE`
       );
-      for (const t of tenants) {
-        // Séquentiel volontaire : limite la charge CPU/proxy d'un tick.
-        await processTenant(t);
-      }
+      // Concurrent : chaque compte WhatsApp est indépendant (son propre rythme
+      // 60-90s). En séquentiel, un tenant avec une grosse fournée bloquait tous
+      // les autres pendant des heures. allSettled isole les échecs par tenant.
+      // (Pendant ses sleep, processTenant ne retient aucune connexion du pool.)
+      await Promise.allSettled(tenants.map((t) => processTenant(t)));
     } catch (err) {
       logger.error({ err: err.message }, 'scheduler erreur tick');
     } finally {
