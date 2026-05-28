@@ -31,7 +31,7 @@ app.set('trust proxy', false); // Tailscale → pas de proxy à faire confiance.
 // pas de SSL). Le CSP par défaut de Helmet injecte `upgrade-insecure-requests`
 // qui forcerait le navigateur à charger les assets en https:// → échec.
 // À réactiver le jour où relayz passe derrière du TLS (Caddy/Nginx).
-app.use(helmet({ hsts: false, contentSecurityPolicy: false }));
+app.use(helmet({ hsts: false, contentSecurityPolicy: false, originAgentCluster: false }));
 
 // Rate limit global sur /api/*. 300 requêtes / 15 min / IP : large pour le
 // dashboard, suffisamment serré pour bloquer du brute-force ADMIN_TOKEN.
