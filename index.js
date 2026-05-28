@@ -6,7 +6,7 @@ import express from 'express';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import 'dotenv/config';
 
 import { loadAllActiveSessions } from './src/sessions/sessionManager.js';
@@ -19,7 +19,7 @@ import contactsRouter  from './src/routes/contacts.js';
 import campagnesRouter from './src/routes/campagnes.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const app = express();
+export const app = express();
 
 // -----------------------------------------------------------------------------
 // Sécurité HTTP
@@ -80,7 +80,15 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  logger.error({ err: err.message, stack: err.stack }, 'boot fatal');
-  process.exit(1);
-});
+// N'amorce les sessions / le scheduler / le listen QUE si le fichier est
+// exécuté directement (node index.js, pm2). À l'import (tests), on n'expose
+// que `app` sans effet de bord réseau.
+const isDirectRun = process.argv[1]
+  && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectRun) {
+  main().catch((err) => {
+    logger.error({ err: err.message, stack: err.stack }, 'boot fatal');
+    process.exit(1);
+  });
+}

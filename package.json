@@ -7,7 +7,9 @@
   "scripts": {
     "start": "node index.js",
     "dev": "node --watch index.js",
-    "db:init": "psql -U relayz_owner -d relayz -f src/db/rls_schema.sql"
+    "db:init": "psql -U relayz_owner -d relayz -f src/db/rls_schema.sql",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "test:db": "RUN_DB_TESTS=1 node --experimental-vm-modules node_modules/jest/bin/jest.js"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
@@ -23,6 +25,10 @@
     "socks-proxy-agent": "^8.0.4",
     "winston": "^3.17.0",
     "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "jest": "^29.7.0",
+    "supertest": "^7.2.2"
   },
   "engines": {
     "node": ">=20"

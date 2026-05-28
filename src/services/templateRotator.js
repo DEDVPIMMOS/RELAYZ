@@ -5,10 +5,13 @@ import { microVary } from '../utils/delays.js';
  * pour qu'aucun message ne soit strictement identique à un autre.
  */
 export function renderTemplate(template, vars = {}) {
-  let out = template;
+  let out = String(template ?? '');
   for (const [k, v] of Object.entries(vars)) {
     out = out.replaceAll(`{{${k}}}`, String(v ?? ''));
   }
+  // Filet de sécurité : aucune variable non résolue ne doit partir au client
+  // (un "{{prenom}}" brut serait grillé instantanément côté WhatsApp).
+  out = out.replace(/\{\{\s*\w+\s*\}\}/g, '').replace(/\s{2,}/g, ' ').trimEnd();
   return microVary(out);
 }
 

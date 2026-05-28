@@ -65,20 +65,28 @@ export function buildSendSchedule(count, baseDate = new Date()) {
  */
 export function microVary(text) {
   const input = String(text ?? '');
+
+  // 1. Transformation naturelle, appliquée si le motif est présent (sinon no-op).
   const transforms = [
-    (s) => s.replace(/\s{2,}/g, ' '), // normalise les espaces multiples
-    (s) => s.replace(/\.+$/, ''),     // retire le(s) point(s) final
-    (s) => s.replace(/!+$/, '.'),     // ! final → .
-    (s) => s.replace(/\.+$/, '…'),    // point final → points de suspension
-    (s) => s.replace(/,\s/, ', '),    // normalise l'espace après virgule
+    (s) => s,                          // identité — la diversité vient de l'étape 2
+    (s) => s.replace(/\s{2,}/g, ' '),  // normalise les espaces multiples
+    (s) => s.replace(/\.+$/, ''),      // retire le(s) point(s) final
+    (s) => s.replace(/!+$/, '.'),      // ! final → .
+    (s) => s.replace(/\.+$/, '…'),     // point final → points de suspension
+    (s) => s.replace(/,\s/, ', '),     // normalise l'espace après virgule
   ];
+  const out = transforms[Math.floor(Math.random() * transforms.length)](input).trimEnd();
 
-  // Applique une transformation tirée au hasard.
-  const t = transforms[Math.floor(Math.random() * transforms.length)];
-  let out = t(input).trimEnd();
-
-  // Repli : si rien n'a bougé, on alterne la présence d'un espace final
-  // (différence d'octets sans changement visible côté WhatsApp).
-  if (out === input) out = input.endsWith(' ') ? input.trimEnd() : input + ' ';
-  return out;
+  // 2. Différenciateur universel à faible visibilité : 0 à 2 espaces finals.
+  //    Garantit deux choses, pour TOUT texte (même sans ponctuation à varier) :
+  //      - la sortie n'est jamais byte-identique à l'entrée ;
+  //      - au moins deux variantes distinctes sont possibles d'un appel à l'autre.
+  //    Note : c'est un jitter secondaire ; le mécanisme anti-ban principal reste
+  //    la rotation de templates + personnalisation {{prenom}} (templateRotator).
+  const spaces = ['', ' ', '  '];
+  let candidate;
+  do {
+    candidate = out + spaces[Math.floor(Math.random() * spaces.length)];
+  } while (candidate === input);
+  return candidate;
 }
